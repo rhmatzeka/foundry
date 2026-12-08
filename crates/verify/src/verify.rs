@@ -821,10 +821,15 @@ impl VerifyArgs {
             };
 
             let cache = project.read_cache_file().ok();
+            // Solar leaves some sources to solc, so the cache tells which compiler built the
+            // contract.
+            let solar = config.is_solar();
 
             let mut version = if let Some(ref version) = self.compiler_version {
                 version.trim_start_matches('v').parse()?
-            } else if let Some(ref solc) = config.solc {
+            } else if let Some(ref solc) = config.solc
+                && !solar
+            {
                 solc.try_version()?
             } else if let Some(entry) =
                 cache.as_ref().and_then(|cache| cache.files.get(&contract_path).cloned())
@@ -852,6 +857,8 @@ impl VerifyArgs {
                 }
 
                 unique_versions.into_iter().next().unwrap().to_owned()
+            } else if let Some(ref solc) = config.solc {
+                solc.try_version()?
             } else {
                 eyre::bail!(
                     "If cache is disabled, compiler version must be either provided with `--compiler-version` option or set in foundry.toml"
