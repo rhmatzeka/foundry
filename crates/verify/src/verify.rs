@@ -18,10 +18,10 @@ use foundry_cli::{
     opts::{EtherscanOpts, RpcOpts},
     utils::{self, LoadConfig},
 };
-use foundry_common::{ContractsByArtifact, compile::ProjectCompiler};
+use foundry_common::{ContractsByArtifact, compile::ProjectCompiler, fs::read_json_file};
 use foundry_compilers::{
     Graph, Project,
-    artifacts::{EvmVersion, Source},
+    artifacts::EvmVersion,
     compilers::multi::{MultiCompiler, MultiCompilerParser},
     info::ContractInfo,
 };
@@ -875,6 +875,7 @@ impl VerifyArgs {
                 );
             };
 
+            let mut built_version = None;
             let settings = if let Some(profile) = &self.compilation_profile {
                 if profile == "default" {
                     &project.settings
@@ -911,7 +912,7 @@ impl VerifyArgs {
                         }
                         cached_artifacts
                     })
-                    .map(|artifacts| artifacts.keys().collect::<HashSet<_>>())
+                    .cloned()
                     .unwrap_or_default();
 
                 if profiles.is_empty() {
@@ -924,11 +925,21 @@ impl VerifyArgs {
                 } else if profiles.len() > 1 {
                     eyre::bail!(
                         "Ambiguous compilation profiles found in cache: {}, please specify the profile through `--compilation-profile` flag",
-                        profiles.iter().join(", ")
+                        profiles.keys().join(", ")
                     );
                 }
 
-                let profile = profiles.into_iter().next().unwrap().to_owned();
+                let (profile, artifact) = profiles.into_iter().next().unwrap();
+                // Solar reports its own version, which the artifact records, for every source it
+                // builds.
+                if version.build.as_str().contains("solar") {
+                    built_version = read_json_file::<serde_json::Value>(&artifact.path)
+                        .ok()
+                        .and_then(|artifact| {
+                            artifact["metadata"]["compiler"]["version"].as_str()?.parse().ok()
+                        })
+                        .filter(|version: &Version| version.build.as_str().contains("solar"));
+                }
                 cache.profiles.get(&profile).expect("must be present")
             } else if project.additional_settings.is_empty() {
                 &project.settings
@@ -938,13 +949,17 @@ impl VerifyArgs {
                 );
             };
 
-            VerificationContext::new(
+            let mut context = VerificationContext::new(
                 contract_path,
                 contract.name.clone(),
                 version,
                 config,
                 settings.clone(),
-            )
+            )?;
+            if let Some(version) = built_version {
+                context.request_compiler_version = version;
+            }
+            Ok(context)
         } else {
             if config.get_rpc_url().is_none() {
                 eyre::bail!("You have to provide a contract name or a valid RPC URL");
@@ -1073,12 +1088,17 @@ const fn is_dev_chain(chain: Chain) -> bool {
 /// Returns the version that builds `path` in a project configured with Solar, as the build cache
 /// records it.
 ///
-/// Solar leaves the sources it can't build to solc, so this resolves the target and its imports
-/// the same way a build does.
+/// Solar leaves the sources it can't build to solc, so this resolves the project the same way a
+/// build does.
 fn solar_project_version(project: &Project<MultiCompiler>, path: &Path) -> Result<Version> {
-    let sources = Source::read_all_files(vec![path.to_path_buf()])?;
-    let versions = Graph::<MultiCompilerParser>::resolve_sources(&project.paths, sources)?
-        .into_sources_by_version(project)?
+    let versions = Graph::<MultiCompilerParser>::resolve(&project.paths)
+        .and_then(|graph| graph.into_sources_by_version(project))
+        .wrap_err_with(|| {
+            format!(
+                "Could not determine the compiler version for {}; specify it with `--compiler-version`",
+                path.display()
+            )
+        })?
         .sources
         .into_values()
         .flatten()

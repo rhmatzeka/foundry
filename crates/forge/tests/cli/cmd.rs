@@ -2089,17 +2089,18 @@ Compiler run successful!
     assert_eq!(old["metadata"]["compiler"]["version"], "0.7.6+commit.7338295f");
 
     // Its standard JSON inputs for inspection and verification target solc 0.7.6 rather than Solar.
-    // Verification ignores sources the target doesn't import, and resolves the compiler without
-    // the build cache too.
+    // Verification from the cache ignores sources no compiler can build, and verification resolves
+    // the compiler without the cache too.
     let address = "0x0000000000000000000000000000000000000001";
     let verify = ["verify-contract", address, "src/Old.sol:Old", "--show-standard-json-input"];
     for (args, cache) in
         [(&["inspect", "Old", "standardJson"][..], true), (&verify, true), (&verify, false)]
     {
-        if args == verify {
+        if args == verify && cache {
             prj.add_source("Unrelated.sol", "pragma solidity =1.0.0; contract Unrelated {}");
         }
         if !cache {
+            fs::remove_file(prj.root().join("src/Unrelated.sol")).unwrap();
             prj.update_config(|config| config.cache = false);
             fs::remove_file(prj.cache()).unwrap();
         }
