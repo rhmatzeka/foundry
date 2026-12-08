@@ -2089,11 +2089,16 @@ Compiler run successful!
     assert_eq!(old["metadata"]["compiler"]["version"], "0.7.6+commit.7338295f");
 
     // Its standard JSON inputs for inspection and verification target solc 0.7.6 rather than Solar.
+    // Verification resolves the compiler without the build cache too.
     let address = "0x0000000000000000000000000000000000000001";
-    for args in [
-        &["inspect", "Old", "standardJson"][..],
-        &["verify-contract", address, "src/Old.sol:Old", "--show-standard-json-input"],
-    ] {
+    let verify = ["verify-contract", address, "src/Old.sol:Old", "--show-standard-json-input"];
+    for (args, cache) in
+        [(&["inspect", "Old", "standardJson"][..], true), (&verify, true), (&verify, false)]
+    {
+        if !cache {
+            prj.update_config(|config| config.cache = false);
+            fs::remove_file(prj.cache()).unwrap();
+        }
         let output = cmd.forge_fuse().args(args).assert_success();
         let input: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
         assert_eq!(input["settings"]["evmVersion"], "istanbul", "{args:?}");

@@ -19,7 +19,12 @@ use foundry_cli::{
     utils::{self, LoadConfig},
 };
 use foundry_common::{ContractsByArtifact, compile::ProjectCompiler};
-use foundry_compilers::{artifacts::EvmVersion, info::ContractInfo};
+use foundry_compilers::{
+    Graph, Project,
+    artifacts::EvmVersion,
+    compilers::multi::{MultiCompiler, MultiCompilerParser},
+    info::ContractInfo,
+};
 use foundry_config::{
     Chain, Config, NamedChain,
     figment::{
@@ -30,9 +35,13 @@ use foundry_config::{
 };
 use itertools::Itertools;
 use reqwest::{Client, StatusCode, Url};
-use semver::BuildMetadata;
+use semver::{BuildMetadata, Version};
 use serde::Deserialize;
-use std::{path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum VerifierCredentialProbe {
@@ -821,15 +830,12 @@ impl VerifyArgs {
             };
 
             let cache = project.read_cache_file().ok();
-            // Solar leaves some sources to solc, so the cache tells which compiler built the
-            // contract.
-            let solar = config.is_solar();
 
             let mut version = if let Some(ref version) = self.compiler_version {
                 version.trim_start_matches('v').parse()?
-            } else if let Some(ref solc) = config.solc
-                && !solar
-            {
+            } else if config.is_solar() {
+                solar_project_version(&project, &contract_path)?
+            } else if let Some(ref solc) = config.solc {
                 solc.try_version()?
             } else if let Some(entry) =
                 cache.as_ref().and_then(|cache| cache.files.get(&contract_path).cloned())
@@ -857,8 +863,6 @@ impl VerifyArgs {
                 }
 
                 unique_versions.into_iter().next().unwrap().to_owned()
-            } else if let Some(ref solc) = config.solc {
-                solc.try_version()?
             } else {
                 eyre::bail!(
                     "If cache is disabled, compiler version must be either provided with `--compiler-version` option or set in foundry.toml"
@@ -1058,6 +1062,37 @@ pub fn sourcify_api_url(chain: Chain) -> Option<String> {
 /// Returns `true` for local/dev chains.
 const fn is_dev_chain(chain: Chain) -> bool {
     matches!(chain.named(), Some(NamedChain::Dev | NamedChain::AnvilHardhat | NamedChain::Cannon))
+}
+
+/// Returns the version of the compiler that builds `path` in a project configured with Solar.
+///
+/// Solar leaves the sources it can't build to solc, so this resolves the target the same way a
+/// build does. A source Solar builds gets the version Solar reports.
+fn solar_project_version(project: &Project<MultiCompiler>, path: &Path) -> Result<Version> {
+    let solc = project.compiler.solc.as_ref();
+    let mut solar = None;
+    let mut solc_versions = BTreeSet::new();
+    let graph = Graph::<MultiCompilerParser>::resolve(&project.paths)?;
+    for (version, sources, _) in
+        graph.into_sources_by_version(project)?.sources.into_values().flatten()
+    {
+        if sources.contains_key(path) {
+            match solc.and_then(|solc| solc.specific_for(&version)) {
+                Some(compiler) => solar = Some(compiler.version.clone()),
+                None => {
+                    solc_versions.insert(version);
+                }
+            }
+        }
+    }
+    match (solar, solc_versions.len()) {
+        (Some(version), _) => Ok(version),
+        (None, 1) => Ok(solc_versions.pop_first().unwrap()),
+        _ => eyre::bail!(
+            "Could not determine the compiler version for {}; specify it with `--compiler-version`",
+            path.display()
+        ),
+    }
 }
 
 #[cfg(test)]
