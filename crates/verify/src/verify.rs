@@ -22,7 +22,8 @@ use foundry_common::{ContractsByArtifact, compile::ProjectCompiler, fs::read_jso
 use foundry_compilers::{
     Graph, Project,
     artifacts::EvmVersion,
-    compilers::multi::{MultiCompiler, MultiCompilerParser},
+    cache::CompilerCache,
+    compilers::multi::{MultiCompiler, MultiCompilerParser, MultiCompilerSettings},
     info::ContractInfo,
 };
 use foundry_config::{
@@ -875,7 +876,6 @@ impl VerifyArgs {
                 );
             };
 
-            let mut built_version = None;
             let settings = if let Some(profile) = &self.compilation_profile {
                 if profile == "default" {
                     &project.settings
@@ -912,7 +912,7 @@ impl VerifyArgs {
                         }
                         cached_artifacts
                     })
-                    .cloned()
+                    .map(|artifacts| artifacts.keys().collect::<HashSet<_>>())
                     .unwrap_or_default();
 
                 if profiles.is_empty() {
@@ -925,21 +925,11 @@ impl VerifyArgs {
                 } else if profiles.len() > 1 {
                     eyre::bail!(
                         "Ambiguous compilation profiles found in cache: {}, please specify the profile through `--compilation-profile` flag",
-                        profiles.keys().join(", ")
+                        profiles.iter().join(", ")
                     );
                 }
 
-                let (profile, artifact) = profiles.into_iter().next().unwrap();
-                // Solar reports its own version, which the artifact records, for every source it
-                // builds.
-                if version.build.as_str().contains("solar") {
-                    built_version = read_json_file::<serde_json::Value>(&artifact.path)
-                        .ok()
-                        .and_then(|artifact| {
-                            artifact["metadata"]["compiler"]["version"].as_str()?.parse().ok()
-                        })
-                        .filter(|version: &Version| version.build.as_str().contains("solar"));
-                }
+                let profile = profiles.into_iter().next().unwrap().to_owned();
                 cache.profiles.get(&profile).expect("must be present")
             } else if project.additional_settings.is_empty() {
                 &project.settings
@@ -956,7 +946,17 @@ impl VerifyArgs {
                 config,
                 settings.clone(),
             )?;
-            if let Some(version) = built_version {
+            // Solar reports its own version, which the artifact records, for every source it
+            // builds.
+            if let Some(version) = cache.as_ref().and_then(|cache| {
+                solar_artifact_version(
+                    cache,
+                    &context.target_path,
+                    &context.target_name,
+                    &context.compiler_version,
+                    self.compilation_profile.as_deref(),
+                )
+            }) {
                 context.request_compiler_version = version;
             }
             Ok(context)
@@ -1091,7 +1091,15 @@ const fn is_dev_chain(chain: Chain) -> bool {
 /// Solar leaves the sources it can't build to solc, so this resolves the project the same way a
 /// build does.
 fn solar_project_version(project: &Project<MultiCompiler>, path: &Path) -> Result<Version> {
-    let versions = Graph::<MultiCompilerParser>::resolve(&project.paths)
+    let versions = project
+        .paths
+        .read_input_files()
+        .and_then(|mut sources| {
+            if let Some(filter) = &project.sparse_output {
+                sources.retain(|file, _| filter.is_match(file));
+            }
+            Graph::<MultiCompilerParser>::resolve_sources(&project.paths, sources)
+        })
         .and_then(|graph| graph.into_sources_by_version(project))
         .wrap_err_with(|| {
             format!(
@@ -1126,6 +1134,25 @@ fn solar_build<'a>(
 ) -> Option<&'a Version> {
     let solc = project.compiler.solc.as_ref()?;
     versions.find(|version| solc.specific_for(version).is_some())
+}
+
+/// Returns the Solar version recorded in the cached artifact of `name` built with `version` for
+/// `profile`, or for its only profile.
+fn solar_artifact_version(
+    cache: &CompilerCache<MultiCompilerSettings>,
+    path: &Path,
+    name: &str,
+    version: &Version,
+    profile: Option<&str>,
+) -> Option<Version> {
+    let artifacts = cache.files.get(path)?.artifacts.get(name)?.get(version)?;
+    let artifact = match profile {
+        Some(profile) => artifacts.get(profile)?,
+        None => artifacts.values().exactly_one().ok()?,
+    };
+    let artifact = read_json_file::<serde_json::Value>(&artifact.path).ok()?;
+    let version = artifact["metadata"]["compiler"]["version"].as_str()?.parse::<Version>().ok()?;
+    version.build.as_str().contains("solar").then_some(version)
 }
 
 #[cfg(test)]
