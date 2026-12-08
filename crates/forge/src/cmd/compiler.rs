@@ -7,7 +7,7 @@ use foundry_compilers::{
     artifacts::EvmVersion,
     compilers::{
         multi::{MultiCompiler, MultiCompilerLanguage},
-        solc::{Solc, SolcCompiler},
+        solc::Solc,
     },
 };
 use foundry_config::{Config, SolcReq};
@@ -354,13 +354,13 @@ fn resolved_compiler_path(
                 .solc
                 .as_ref()
                 .ok_or_else(|| eyre::eyre!("Solidity compiler is not available"))?;
-            match solc {
-                SolcCompiler::AutoDetect => Solc::find_svm_installed_version(&compiler.version)?
+            match solc.specific_for(&compiler.version) {
+                Some(solc) => Ok(solc.solc.clone()),
+                None => Solc::find_svm_installed_version(&compiler.version)?
                     .map(|solc| solc.solc)
                     .ok_or_else(|| {
                         eyre::eyre!("Solidity compiler {} is not installed", compiler.version)
                     }),
-                SolcCompiler::Specific(solc) => Ok(solc.solc.clone()),
             }
         }
         MultiCompilerLanguage::Vyper(_) => project

@@ -465,6 +465,12 @@ pub trait Compiler: Send + Sync + Clone {
     /// Returns all versions available locally and remotely. Should return versions with stripped
     /// metadata.
     fn available_versions(&self, language: &Self::Language) -> Vec<CompilerVersion>;
+
+    /// Returns versions of another compiler that build only the sources none of
+    /// [`available_versions`](Self::available_versions) can build. Empty by default.
+    fn fallback_versions(&self, _language: &Self::Language) -> Vec<CompilerVersion> {
+        Vec::new()
+    }
 }
 
 pub(crate) fn cache_version(

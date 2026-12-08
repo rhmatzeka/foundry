@@ -2061,6 +2061,34 @@ fn deny_warnings_allows_solar_experimental_codegen(prj: _, cmd: _) {
     cmd.args(["build"]).assert_success();
 }
 
+// Solar implements only 0.8, so sources that need an earlier version build with solc.
+#[cfg(unix)]
+#[forgetest]
+fn solar_builds_pre_08_sources_with_solc(prj: _, cmd: _) {
+    // Installing during the build would add lines to its output.
+    Solc::find_or_install(&"0.7.6".parse().unwrap()).unwrap();
+    prj.add_source("A.sol", "pragma solidity ^0.8.0; contract A {}");
+    prj.add_source("Old.sol", "pragma solidity =0.7.6; contract Old { uint256 public x = 1; }");
+    let solar = prj.root().join("solar");
+    write_fake_solar(&solar, "0.8.38+commit.3a70399.solar.0.2.0");
+    prj.update_config(|config| config.solc = Some(SolcReq::Local(solar)));
+
+    cmd.args(["build"]).assert_success().stdout_eq(
+        str![[r#"
+[COMPILING_FILES] with Solar 0.8.38
+[COMPILING_FILES] with [SOLC_VERSION]
+Solar 0.8.38 [ELAPSED]
+[SOLC_VERSION] [ELAPSED]
+Compiler run successful!
+
+"#]]
+        .unordered(),
+    );
+    let old: serde_json::Value =
+        serde_json::from_str(&read_string(prj.root().join("out/Old.sol/Old.json"))).unwrap();
+    assert_eq!(old["metadata"]["compiler"]["version"], "0.7.6+commit.7338295f");
+}
+
 // A `solar:<version>` pin builds with the release installed in `~/.foundry/solar`, and
 // `forge config` reports the pin.
 #[cfg(unix)]

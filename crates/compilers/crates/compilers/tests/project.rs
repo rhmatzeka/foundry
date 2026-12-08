@@ -4447,8 +4447,13 @@ fn solar_resolves_mixed_exact_pragmas() {
     let mut tmp = TempProject::<MultiCompiler>::dapptools().unwrap();
     tmp.add_source("A", "pragma solidity =0.8.19; contract A {}").unwrap();
     tmp.add_source("B", "pragma solidity =0.8.28; contract B {}").unwrap();
+    // Sources that Solar can't build resolve to solc releases.
+    tmp.add_source("C", "pragma solidity =0.7.6; contract C {}").unwrap();
+    tmp.add_source("D", "pragma solidity =0.8.31; contract D {}").unwrap();
+    // A source that Solar can build resolves to Solar even though solc 0.7.6 also fits.
+    tmp.add_source("E", "pragma solidity >=0.7.6 <0.8.19; contract E {}").unwrap();
 
-    let solar = Version::parse("0.8.38+commit.3a70399.solar.0.2.0").unwrap();
+    let solar = Version::parse("0.8.30+commit.3a70399.solar.0.2.0").unwrap();
     tmp.project_mut().compiler.solc =
         Some(SolcCompiler::Specific(Solc::new_with_version("/nonexistent/solar", solar)));
     let graph = Graph::<MultiCompilerParser>::resolve(tmp.paths()).unwrap();
@@ -4457,12 +4462,22 @@ fn solar_resolves_mixed_exact_pragmas() {
         .sources
         .values()
         .flatten()
-        .map(|(version, ..)| version.to_string())
+        .flat_map(|(version, sources, _)| {
+            sources.keys().map(move |path| {
+                (path.file_stem().unwrap().to_string_lossy().into_owned(), version.to_string())
+            })
+        })
         .collect::<Vec<_>>();
     versions.sort();
     assert_eq!(
         versions,
-        ["0.8.19+commit.3a70399.solar.0.2.0", "0.8.28+commit.3a70399.solar.0.2.0"]
+        [
+            ("A".to_string(), "0.8.19+commit.3a70399.solar.0.2.0".to_string()),
+            ("B".to_string(), "0.8.28+commit.3a70399.solar.0.2.0".to_string()),
+            ("C".to_string(), "0.7.6".to_string()),
+            ("D".to_string(), "0.8.31".to_string()),
+            ("E".to_string(), "0.8.18+commit.3a70399.solar.0.2.0".to_string()),
+        ]
     );
 
     // A solc binary still serves only its own version.

@@ -867,19 +867,18 @@ impl<P: SourceParser> Graph<P> {
             // error message instead
             let mut errors = Vec::new();
 
-            // the sorted list of all versions
-            let all_versions = if project.offline {
-                project
-                    .compiler
-                    .available_versions(&language)
-                    .into_iter()
-                    .filter(|v| v.is_installed())
-                    .collect()
-            } else {
-                project.compiler.available_versions(&language)
+            // The sorted lists of all versions and of the fallback versions.
+            let usable = |versions: Vec<CompilerVersion>| {
+                if project.offline {
+                    versions.into_iter().filter(|v| v.is_installed()).collect()
+                } else {
+                    versions
+                }
             };
+            let all_versions = usable(project.compiler.available_versions(&language));
+            let fallback_versions = usable(project.compiler.fallback_versions(&language));
 
-            if all_versions.is_empty() && !nodes.is_empty() {
+            if all_versions.is_empty() && fallback_versions.is_empty() && !nodes.is_empty() {
                 return Err(SolcError::msg(format!(
                     "Found {language} sources, but no compiler versions are available for it"
                 )));
@@ -893,9 +892,16 @@ impl<P: SourceParser> Graph<P> {
             // walking through the node's dep tree and filtering the versions along the way
             for idx in nodes {
                 let mut candidates = all_versions.iter().collect::<Vec<_>>();
-                // remove all incompatible versions from the candidates list by checking the node
-                // and all its imports
-                if let Err(err) = self.retain_compatible_versions(idx, &mut candidates, project) {
+                // Remove all incompatible versions from the candidates list by checking the node
+                // and all its imports, and use the fallback versions only if none is left.
+                let result = match self.retain_compatible_versions(idx, &mut candidates, project) {
+                    _ if candidates.is_empty() && !fallback_versions.is_empty() => {
+                        candidates = fallback_versions.iter().collect();
+                        self.retain_compatible_versions(idx, &mut candidates, project)
+                    }
+                    result => result,
+                };
+                if let Err(err) = result {
                     errors.push(err);
                 } else {
                     // found viable candidates, pick the most recent version that's already

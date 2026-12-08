@@ -550,7 +550,7 @@ pub struct Config {
     // For backwards compatibility this also accepts `solc_version` from the toml file, see
     // `BackwardsCompatTomlProvider`.
     // Avoid using this field directly; call the related `solc` methods instead.
-    /// The Solidity compiler to use for the whole project, instead of detecting versions per file.
+    /// The Solidity compiler to use, instead of detecting versions per file.
     ///
     /// The value can be:
     ///
@@ -568,7 +568,9 @@ pub struct Config {
     /// ```
     ///
     /// Version requirements such as `"^0.8.0"` are not supported. When set, version auto-detection
-    /// is off and `auto_detect_solc` is ignored.
+    /// is off and `auto_detect_solc` is ignored. Solar is the exception: it implements only 0.8
+    /// up to the version it reports, so sources that need another version build with the solc
+    /// release detected for them, even when `auto_detect_solc` is `false`.
     ///
     /// A Solar release is used from `~/.foundry/solar/<version>`. If it's missing, Forge downloads
     /// it from the Solar GitHub release, checks it against the release's SHA-256 checksum file and
@@ -588,7 +590,8 @@ pub struct Config {
     ///
     /// With detection, Forge picks a compatible compiler version for each set of sources,
     /// installing it if needed (unless `offline` is set). Setting `solc` turns detection off and
-    /// this key is then ignored.
+    /// this key is then ignored, except that a Solar compiler still detects solc releases for
+    /// sources it can't build.
     ///
     /// `--no-auto-detect` sets this key to `false` for one invocation. Setting it to `false`
     /// doesn't pin a compiler by itself: compilation still auto-detects when `solc` is unset, so
@@ -1793,7 +1796,8 @@ pub struct Config {
     /// The arguments are added to every compiler invocation, and changing them invalidates the
     /// build cache. Use them for compiler options Foundry doesn't expose as settings. When
     /// building with Solar, a `--threads`, `--jobs` or `-j` argument here replaces the thread
-    /// count Forge would otherwise pass.
+    /// count Forge would otherwise pass. The sources Solar leaves to solc get these arguments
+    /// too, so Solar-only arguments fail those builds.
     ///
     /// ```toml
     /// [profile.default]

@@ -394,6 +394,17 @@ impl Compiler for MultiCompiler {
             }
         }
     }
+
+    fn fallback_versions(&self, language: &Self::Language) -> Vec<CompilerVersion> {
+        match language {
+            MultiCompilerLanguage::Solc(language) => {
+                self.solc.as_ref().map(|s| s.fallback_versions(language)).unwrap_or_default()
+            }
+            MultiCompilerLanguage::Vyper(language) => {
+                self.vyper.as_ref().map(|v| v.fallback_versions(language)).unwrap_or_default()
+            }
+        }
+    }
 }
 
 impl SourceParser for MultiCompilerParser {

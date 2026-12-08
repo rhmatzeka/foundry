@@ -48,6 +48,31 @@ pub enum SolcCompiler {
     Specific(Solc),
 }
 
+impl SolcCompiler {
+    /// Returns the configured compiler if it builds `version`, or `None` if a solc release from
+    /// svm builds it: every version under auto-detection, and the
+    /// [fallback versions](Compiler::fallback_versions) of Solar.
+    pub fn specific_for(&self, version: &Version) -> Option<&Solc> {
+        match self {
+            // Solar's own versions carry its build metadata, and its fallback versions don't.
+            Self::Specific(solc) if is_solar_08(solc) && version.build != solc.version.build => {
+                None
+            }
+            Self::Specific(solc) => Some(solc),
+            #[cfg(feature = "svm-solc")]
+            Self::AutoDetect => None,
+        }
+    }
+}
+
+/// Returns whether `solc` is Solar reporting a 0.8 version, which implements every 0.8 release up
+/// to that version.
+fn is_solar_08(solc: &Solc) -> bool {
+    solc.version.build.as_str().contains("solar")
+        && solc.version.major == 0
+        && solc.version.minor == 8
+}
+
 impl Language for SolcLanguage {
     const FILE_EXTENSIONS: &'static [&'static str] = SOLC_EXTENSIONS;
 }
@@ -72,11 +97,12 @@ impl Compiler for SolcCompiler {
         input: &Self::Input,
         jobs: usize,
     ) -> Result<CompilerOutput<Self::CompilationError, Self::CompilerContract>> {
-        let mut solc = match self {
-            Self::Specific(solc) => solc.clone(),
-
+        let mut solc = match self.specific_for(&input.version) {
+            Some(solc) => solc.clone(),
             #[cfg(feature = "svm-solc")]
-            Self::AutoDetect => Solc::find_or_install(&input.version)?,
+            None => Solc::find_or_install(&input.version)?,
+            #[cfg(not(feature = "svm-solc"))]
+            None => unreachable!("only svm provides solc releases besides the configured compiler"),
         };
         solc.base_path.clone_from(&input.cli_settings.base_path);
         solc.allow_paths.clone_from(&input.cli_settings.allow_paths);
@@ -121,20 +147,14 @@ impl Compiler for SolcCompiler {
             // Solar implements every 0.8 release up to the one it reports, so sources pinned to
             // different exact 0.8 versions can all resolve to it. Keeping its build metadata gives
             // its artifacts a cache identity distinct from solc's.
-            Self::Specific(solc)
-                if solc.version.build.as_str().contains("solar")
-                    && solc.version.major == 0
-                    && solc.version.minor == 8 =>
-            {
-                (0..=solc.version.patch)
-                    .map(|patch| {
-                        CompilerVersion::Installed(Version {
-                            build: solc.version.build.clone(),
-                            ..Version::new(0, 8, patch)
-                        })
+            Self::Specific(solc) if is_solar_08(solc) => (0..=solc.version.patch)
+                .map(|patch| {
+                    CompilerVersion::Installed(Version {
+                        build: solc.version.build.clone(),
+                        ..Version::new(0, 8, patch)
                     })
-                    .collect()
-            }
+                })
+                .collect(),
 
             Self::Specific(solc) => vec![CompilerVersion::Installed(Version::new(
                 solc.version.major,
@@ -164,6 +184,17 @@ impl Compiler for SolcCompiler {
                 all_versions.sort_unstable();
                 all_versions
             }
+        }
+    }
+
+    fn fallback_versions(&self, _language: &Self::Language) -> Vec<CompilerVersion> {
+        match self {
+            // Solar implements only 0.8 up to the version it reports, so solc builds the rest.
+            #[cfg(feature = "svm-solc")]
+            Self::Specific(solc) if is_solar_08(solc) => {
+                Self::AutoDetect.available_versions(_language)
+            }
+            _ => Vec::new(),
         }
     }
 }
