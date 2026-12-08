@@ -2087,6 +2087,12 @@ Compiler run successful!
     let old: serde_json::Value =
         serde_json::from_str(&read_string(prj.root().join("out/Old.sol/Old.json"))).unwrap();
     assert_eq!(old["metadata"]["compiler"]["version"], "0.7.6+commit.7338295f");
+
+    // Its standard JSON input targets solc 0.7.6 rather than Solar.
+    let output = cmd.forge_fuse().args(["inspect", "Old", "standardJson"]).assert_success();
+    let input: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(input["settings"]["evmVersion"], "istanbul");
+    assert_eq!(input["settings"].get("experimental"), None);
 }
 
 // A `solar:<version>` pin builds with the release installed in `~/.foundry/solar`, and

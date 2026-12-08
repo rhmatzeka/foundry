@@ -52,9 +52,11 @@ impl SolcCompiler {
     /// Returns the configured compiler if it builds `version`, or `None` if a solc release from
     /// svm builds it: every version under auto-detection, and the
     /// [fallback versions](Compiler::fallback_versions) of Solar.
+    #[cfg_attr(not(feature = "svm-solc"), allow(unused_variables))]
     pub fn specific_for(&self, version: &Version) -> Option<&Solc> {
         match self {
             // Solar's own versions carry its build metadata, and its fallback versions don't.
+            #[cfg(feature = "svm-solc")]
             Self::Specific(solc) if is_solar_08(solc) && version.build != solc.version.build => {
                 None
             }

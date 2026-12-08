@@ -212,13 +212,21 @@ impl InspectArgs {
                 print_errors_events(&out, false, wrap)?;
             }
             ContractArtifactField::StandardJson => {
+                let metadata_version = artifact
+                    .metadata
+                    .as_ref()
+                    .map(|metadata| metadata.compiler.version.parse())
+                    .transpose()?;
+                // Solar leaves some sources to solc, whose version the artifact records.
                 let version = match &project.compiler.solc {
-                    Some(SolcCompiler::Specific(solc)) => Some(solc.version.clone()),
-                    _ => artifact
-                        .metadata
-                        .as_ref()
-                        .map(|metadata| metadata.compiler.version.parse())
-                        .transpose()?,
+                    Some(solc @ SolcCompiler::Specific(specific))
+                        if metadata_version
+                            .as_ref()
+                            .is_none_or(|version| solc.specific_for(version).is_some()) =>
+                    {
+                        Some(specific.version.clone())
+                    }
+                    _ => metadata_version,
                 };
                 let standard_json = if let Some(version) = version {
                     let mut standard_json =
