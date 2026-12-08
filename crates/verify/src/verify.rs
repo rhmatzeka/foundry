@@ -1064,30 +1064,28 @@ const fn is_dev_chain(chain: Chain) -> bool {
     matches!(chain.named(), Some(NamedChain::Dev | NamedChain::AnvilHardhat | NamedChain::Cannon))
 }
 
-/// Returns the version of the compiler that builds `path` in a project configured with Solar.
+/// Returns the version that builds `path` in a project configured with Solar, as the build cache
+/// records it.
 ///
 /// Solar leaves the sources it can't build to solc, so this resolves the target the same way a
-/// build does. A source Solar builds gets the version Solar reports.
+/// build does. A source that is also built by solc, as an import of a source left to solc, gets
+/// its Solar version.
 fn solar_project_version(project: &Project<MultiCompiler>, path: &Path) -> Result<Version> {
     let solc = project.compiler.solc.as_ref();
-    let mut solar = None;
-    let mut solc_versions = BTreeSet::new();
     let graph = Graph::<MultiCompilerParser>::resolve(&project.paths)?;
-    for (version, sources, _) in
-        graph.into_sources_by_version(project)?.sources.into_values().flatten()
-    {
-        if sources.contains_key(path) {
-            match solc.and_then(|solc| solc.specific_for(&version)) {
-                Some(compiler) => solar = Some(compiler.version.clone()),
-                None => {
-                    solc_versions.insert(version);
-                }
-            }
-        }
-    }
-    match (solar, solc_versions.len()) {
-        (Some(version), _) => Ok(version),
-        (None, 1) => Ok(solc_versions.pop_first().unwrap()),
+    let versions = graph
+        .into_sources_by_version(project)?
+        .sources
+        .into_values()
+        .flatten()
+        .filter(|(_, sources, _)| sources.contains_key(path))
+        .map(|(version, ..)| version)
+        .collect::<BTreeSet<_>>();
+    let solar =
+        versions.iter().find(|version| solc.and_then(|solc| solc.specific_for(version)).is_some());
+    match (solar, versions.len()) {
+        (Some(version), _) => Ok(version.clone()),
+        (None, 1) => Ok(versions.into_iter().next().unwrap()),
         _ => eyre::bail!(
             "Could not determine the compiler version for {}; specify it with `--compiler-version`",
             path.display()
