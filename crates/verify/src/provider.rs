@@ -33,6 +33,11 @@ pub struct VerificationContext {
     pub target_path: PathBuf,
     pub target_name: String,
     pub compiler_version: Version,
+    /// The compiler version sent to the verifier.
+    ///
+    /// Differs from `compiler_version` only for sources Solar builds, where it is the version
+    /// Solar reports for every source it builds.
+    pub request_compiler_version: Version,
     pub compiler_settings: MultiCompilerSettings,
 }
 
@@ -56,10 +61,26 @@ impl VerificationContext {
         let mut project = config.project()?;
         project.no_artifacts = true;
 
+        let request_compiler_version = project
+            .compiler
+            .solc
+            .as_ref()
+            .filter(|_| config.is_solar())
+            .and_then(|solc| solc.specific_for(&compiler_version))
+            .map_or_else(|| compiler_version.clone(), |solar| solar.version.clone());
+
         let solc = Solc::find_or_install(&compiler_version)?;
         project.compiler.solc = Some(SolcCompiler::Specific(solc));
 
-        Ok(Self { config, project, target_name, target_path, compiler_version, compiler_settings })
+        Ok(Self {
+            config,
+            project,
+            target_name,
+            target_path,
+            compiler_version,
+            request_compiler_version,
+            compiler_settings,
+        })
     }
 
     pub fn get_solc_standard_json_input(&self) -> Result<StandardJsonCompilerInput> {

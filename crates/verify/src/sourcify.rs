@@ -325,7 +325,9 @@ impl SourcifyVerificationProvider {
                 let std_json_input = serde_json::to_value(&input)
                     .wrap_err("Failed to serialize standard json input")?;
                 let compiler_version =
-                    ensure_solc_build_metadata(context.compiler_version.clone()).await?.to_string();
+                    ensure_solc_build_metadata(context.request_compiler_version.clone())
+                        .await?
+                        .to_string();
 
                 Ok(SourcifyVerifyRequest {
                     std_json_input,
@@ -485,6 +487,11 @@ mod tests {
         net::TcpListener,
         thread,
     };
+
+    #[cfg(unix)]
+    use foundry_config::SolcReq;
+    #[cfg(unix)]
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
     fn external_request_preserves_raw_input_and_target() {
@@ -740,5 +747,35 @@ mod tests {
         let request = provider.prepare_verify_request(&args, &context).await.unwrap();
 
         assert_eq!(request.compiler_version, solar_version);
+    }
+
+    // A source pinned to an earlier 0.8 release than Solar's builds with Solar, which reports its
+    // own version, while the input keeps the pinned release's settings.
+    #[cfg(unix)]
+    #[forgetest]
+    async fn sends_solar_reported_version(prj: _) {
+        prj.add_source("Pinned", "pragma solidity =0.8.19; contract Pinned {}");
+        let solar = prj.root().join("solar");
+        let solar_version = "0.8.38+commit.3a70399.solar.0.2.0";
+        fs::write(&solar, format!("#!/bin/sh\necho \"Version: {solar_version}\"\n")).unwrap();
+        fs::set_permissions(&solar, fs::Permissions::from_mode(0o755)).unwrap();
+        prj.update_config(|config| config.solc = Some(SolcReq::Local(solar)));
+
+        let args = VerifyArgs::parse_from([
+            "foundry-cli",
+            "0xd8509bee9c9bf012282ad33aba0d87241baf5064",
+            "src/Pinned.sol:Pinned",
+            "--compiler-version",
+            "0.8.19+commit.3a70399.solar.0.2.0",
+            "--root",
+            &prj.root().to_string_lossy(),
+        ]);
+
+        let context = args.resolve_context().await.unwrap();
+        let provider = SourcifyVerificationProvider::default();
+        let request = provider.prepare_verify_request(&args, &context).await.unwrap();
+
+        assert_eq!(request.compiler_version, solar_version);
+        assert_eq!(request.std_json_input["settings"]["evmVersion"], "paris");
     }
 }
