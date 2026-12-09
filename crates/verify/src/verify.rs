@@ -830,8 +830,9 @@ impl VerifyArgs {
                 project.find_contract_path(&contract.name)?
             };
 
-            // With caching disabled, a cache file on disk is left from an earlier build.
-            let cache = config.cache.then(|| project.read_cache_file().ok()).flatten();
+            // When builds don't cache, as with `cache = false` or `deny = "warnings"`, a cache file
+            // on disk is left from an earlier build.
+            let cache = project.cached.then(|| project.read_cache_file().ok()).flatten();
             let profile = self.compilation_profile.as_deref();
 
             let mut version = if let Some(ref version) = self.compiler_version {

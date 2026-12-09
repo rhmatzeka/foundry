@@ -2112,7 +2112,7 @@ Compiler run successful!
 }
 
 // Verification resolves a Solar project's compiler the way its build does: for the requested
-// profile, without a cache file left from a build before caching was disabled, and only from
+// profile, without a cache file that builds no longer update, and only from
 // `--compiler-version` for a source in several Solar builds.
 #[forgetest]
 fn solar_verify_resolves_build_compiler(prj: _, cmd: _) {
@@ -2133,7 +2133,7 @@ fn solar_verify_resolves_build_compiler(prj: _, cmd: _) {
     });
     cmd.arg("build").assert_success();
 
-    // Both inputs target solc 0.7.6 rather than Solar.
+    // Each input targets solc 0.7.6 rather than Solar.
     let address = "0x0000000000000000000000000000000000000001";
     let verify = |target, profile| {
         [
@@ -2147,10 +2147,17 @@ fn solar_verify_resolves_build_compiler(prj: _, cmd: _) {
     };
     let shared = verify("src/Shared.sol:Shared", "legacy");
     let target = verify("src/Target.sol:Target", "default");
-    for args in [shared, target] {
-        if args == target {
+    // Builds don't cache with `cache = false` or `deny = "warnings"`, so the cache file still
+    // records `Target` as built by Solar after its pragma changes.
+    for (args, step) in [(shared, 0), (target, 1), (target, 2)] {
+        if step == 1 {
             prj.update_config(|config| config.cache = false);
             prj.add_source("Target.sol", "pragma solidity =0.7.6; contract Target {}");
+        } else if step == 2 {
+            prj.update_config(|config| {
+                config.cache = true;
+                config.deny = DenyLevel::Warnings;
+            });
         }
         let output = cmd.forge_fuse().args(args).assert_success();
         let input: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
@@ -2160,7 +2167,7 @@ fn solar_verify_resolves_build_compiler(prj: _, cmd: _) {
 
     fs::remove_file(prj.root().join("src/Legacy.sol")).unwrap();
     prj.update_config(|config| {
-        config.cache = true;
+        config.deny = DenyLevel::Never;
         config.compilation_restrictions = Vec::new();
     });
     prj.add_source("A.sol", "pragma solidity =0.8.19; import \"./Shared.sol\";");
