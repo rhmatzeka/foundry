@@ -2111,6 +2111,67 @@ Compiler run successful!
     }
 }
 
+// Verification resolves a Solar project's compiler the way its build does: for the requested
+// profile, without a cache file left from a build before caching was disabled, and only from
+// `--compiler-version` for a source in several Solar builds.
+#[forgetest]
+fn solar_verify_resolves_build_compiler(prj: _, cmd: _) {
+    prj.add_source("Shared.sol", "pragma solidity >=0.7.6; contract Shared {}");
+    prj.add_source("Legacy.sol", "pragma solidity =0.7.6; import \"./Shared.sol\";");
+    prj.add_source("Target.sol", "pragma solidity ^0.8.0; contract Target {}");
+    let solar = prj.ensure_foundry_bin("solar");
+    prj.update_config(|config| {
+        config.solc = Some(SolcReq::Local(solar));
+        config.additional_compiler_profiles = serde_json::from_value(serde_json::json!([
+            { "name": "legacy", "bytecode_hash": "None" }
+        ]))
+        .unwrap();
+        config.compilation_restrictions = serde_json::from_value(serde_json::json!([
+            { "paths": "src/Legacy.sol", "bytecode_hash": "None" }
+        ]))
+        .unwrap();
+    });
+    cmd.arg("build").assert_success();
+
+    // Both inputs target solc 0.7.6 rather than Solar.
+    let address = "0x0000000000000000000000000000000000000001";
+    let verify = |target, profile| {
+        [
+            "verify-contract",
+            address,
+            target,
+            "--show-standard-json-input",
+            "--compilation-profile",
+            profile,
+        ]
+    };
+    let shared = verify("src/Shared.sol:Shared", "legacy");
+    let target = verify("src/Target.sol:Target", "default");
+    for args in [shared, target] {
+        if args == target {
+            prj.update_config(|config| config.cache = false);
+            prj.add_source("Target.sol", "pragma solidity =0.7.6; contract Target {}");
+        }
+        let output = cmd.forge_fuse().args(args).assert_success();
+        let input: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(input["settings"]["evmVersion"], "istanbul", "{args:?}");
+        assert_eq!(input["settings"].get("experimental"), None, "{args:?}");
+    }
+
+    fs::remove_file(prj.root().join("src/Legacy.sol")).unwrap();
+    prj.update_config(|config| {
+        config.cache = true;
+        config.compilation_restrictions = Vec::new();
+    });
+    prj.add_source("A.sol", "pragma solidity =0.8.19; import \"./Shared.sol\";");
+    prj.add_source("B.sol", "pragma solidity =0.8.28; import \"./Shared.sol\";");
+    cmd.forge_fuse().arg("build").assert_success();
+    cmd.forge_fuse().args(&shared[..4]).assert_failure().stderr_eq(str![[r#"
+Error: [..]/src/Shared.sol is built with several Solar versions ([..]); specify one with `--compiler-version`
+
+"#]]);
+}
+
 // A `solar:<version>` pin builds with the release installed in `~/.foundry/solar`, and
 // `forge config` reports the pin.
 #[cfg(unix)]

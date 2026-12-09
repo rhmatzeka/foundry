@@ -830,7 +830,9 @@ impl VerifyArgs {
                 project.find_contract_path(&contract.name)?
             };
 
-            let cache = project.read_cache_file().ok();
+            // With caching disabled, a cache file on disk is left from an earlier build.
+            let cache = config.cache.then(|| project.read_cache_file().ok()).flatten();
+            let profile = self.compilation_profile.as_deref();
 
             let mut version = if let Some(ref version) = self.compiler_version {
                 version.trim_start_matches('v').parse()?
@@ -844,11 +846,20 @@ impl VerifyArgs {
                 let unique_versions = entry
                     .artifacts
                     .get(&contract.name)
-                    .map(|artifacts| artifacts.keys().collect::<HashSet<_>>())
+                    .map(|artifacts| {
+                        artifacts
+                            .iter()
+                            .filter(|(_, profiles)| {
+                                profile.is_none_or(|p| profiles.contains_key(p))
+                            })
+                            .map(|(version, _)| version)
+                            .collect::<HashSet<_>>()
+                    })
                     .unwrap_or_default();
 
                 if config.is_solar()
-                    && let Some(version) = solar_build(&project, unique_versions.iter().copied())
+                    && let Some(version) =
+                        solar_build(&project, &contract_path, unique_versions.iter().copied())?
                 {
                     version.clone()
                 } else if unique_versions.is_empty() {
@@ -869,7 +880,7 @@ impl VerifyArgs {
                     unique_versions.into_iter().next().unwrap().to_owned()
                 }
             } else if config.is_solar() {
-                solar_project_version(&project, &contract_path)?
+                solar_project_version(&project, &contract_path, profile)?
             } else {
                 eyre::bail!(
                     "If cache is disabled, compiler version must be either provided with `--compiler-version` option or set in foundry.toml"
@@ -954,7 +965,7 @@ impl VerifyArgs {
                     &context.target_path,
                     &context.target_name,
                     &context.compiler_version,
-                    self.compilation_profile.as_deref(),
+                    profile,
                 )
             }) {
                 context.request_compiler_version = version;
@@ -1085,12 +1096,16 @@ const fn is_dev_chain(chain: Chain) -> bool {
     matches!(chain.named(), Some(NamedChain::Dev | NamedChain::AnvilHardhat | NamedChain::Cannon))
 }
 
-/// Returns the version that builds `path` in a project configured with Solar, as the build cache
-/// records it.
+/// Returns the version that builds `path` for `profile`, or for any profile, in a project
+/// configured with Solar, as the build cache records it.
 ///
 /// Solar leaves the sources it can't build to solc, so this resolves the project the same way a
 /// build does.
-fn solar_project_version(project: &Project<MultiCompiler>, path: &Path) -> Result<Version> {
+fn solar_project_version(
+    project: &Project<MultiCompiler>,
+    path: &Path,
+    profile: Option<&str>,
+) -> Result<Version> {
     let versions = project
         .paths
         .read_input_files()
@@ -1110,10 +1125,12 @@ fn solar_project_version(project: &Project<MultiCompiler>, path: &Path) -> Resul
         .sources
         .into_values()
         .flatten()
-        .filter(|(_, sources, _)| sources.contains_key(path))
+        .filter(|(_, sources, (name, _))| {
+            sources.contains_key(path) && profile.is_none_or(|profile| profile == *name)
+        })
         .map(|(version, ..)| version)
         .collect::<BTreeSet<_>>();
-    match (solar_build(project, versions.iter()), versions.len()) {
+    match (solar_build(project, path, versions.iter())?, versions.len()) {
         (Some(version), _) => Ok(version.clone()),
         (None, 1) => Ok(versions.into_iter().next().unwrap()),
         _ => eyre::bail!(
@@ -1123,17 +1140,27 @@ fn solar_project_version(project: &Project<MultiCompiler>, path: &Path) -> Resul
     }
 }
 
-/// Returns the version Solar builds among the versions that build a source of a project configured
+/// Returns the version Solar builds among the versions that build `path` in a project configured
 /// with Solar.
 ///
 /// A source that is also built by solc, as an import of a source left to solc, belongs to its
-/// Solar build.
+/// Solar build. A source that several Solar builds include, as an import of sources pinned to
+/// different 0.8 releases, needs its version from `--compiler-version`.
 fn solar_build<'a>(
     project: &Project<MultiCompiler>,
-    mut versions: impl Iterator<Item = &'a Version>,
-) -> Option<&'a Version> {
-    let solc = project.compiler.solc.as_ref()?;
-    versions.find(|version| solc.specific_for(version).is_some())
+    path: &Path,
+    versions: impl Iterator<Item = &'a Version>,
+) -> Result<Option<&'a Version>> {
+    let Some(solc) = project.compiler.solc.as_ref() else { return Ok(None) };
+    let solar = versions.filter(|version| solc.specific_for(version).is_some()).collect::<Vec<_>>();
+    if solar.len() > 1 {
+        eyre::bail!(
+            "{} is built with several Solar versions ({}); specify one with `--compiler-version`",
+            path.display(),
+            solar.iter().sorted().join(", ")
+        );
+    }
+    Ok(solar.into_iter().next())
 }
 
 /// Returns the Solar version recorded in the cached artifact of `name` built with `version` for
