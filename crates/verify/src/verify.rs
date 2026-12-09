@@ -21,7 +21,7 @@ use foundry_cli::{
 use foundry_common::{ContractsByArtifact, compile::ProjectCompiler, fs::read_json_file};
 use foundry_compilers::{
     Graph, Project,
-    artifacts::EvmVersion,
+    artifacts::{EvmVersion, Source, Sources},
     cache::CompilerCache,
     compilers::multi::{MultiCompiler, MultiCompilerParser, MultiCompilerSettings},
     info::ContractInfo,
@@ -830,9 +830,11 @@ impl VerifyArgs {
                 project.find_contract_path(&contract.name)?
             };
 
-            // When builds don't cache, as with `cache = false` or `deny = "warnings"`, a cache file
-            // on disk is left from an earlier build.
-            let cache = project.cached.then(|| project.read_cache_file().ok()).flatten();
+            // When Solar builds don't cache, as with `cache = false` or `deny = "warnings"`, a
+            // cache file on disk is left from an earlier build.
+            let cache = (project.cached || !config.is_solar())
+                .then(|| project.read_cache_file().ok())
+                .flatten();
             let profile = self.compilation_profile.as_deref();
 
             let mut version = if let Some(ref version) = self.compiler_version {
@@ -1098,47 +1100,54 @@ const fn is_dev_chain(chain: Chain) -> bool {
 }
 
 /// Returns the version that builds `path` for `profile`, or for any profile, in a project
-/// configured with Solar, as the build cache records it.
+/// configured with Solar, without a build cache.
 ///
-/// Solar leaves the sources it can't build to solc, so this resolves the project the same way a
-/// build does.
+/// Solar leaves the sources it can't build to solc, so this resolves sources the same way a build
+/// does. A build of only `path` and its imports, as `forge create` does, can resolve another
+/// version than a build of the whole project, so the two must agree.
 fn solar_project_version(
     project: &Project<MultiCompiler>,
     path: &Path,
     profile: Option<&str>,
 ) -> Result<Version> {
-    let versions = project
-        .paths
-        .read_input_files()
-        .and_then(|mut sources| {
-            if let Some(filter) = &project.sparse_output {
-                sources.retain(|file, _| filter.is_match(file));
-            }
-            Graph::<MultiCompilerParser>::resolve_sources(&project.paths, sources)
-        })
-        .and_then(|graph| graph.into_sources_by_version(project))
-        .wrap_err_with(|| {
-            format!(
-                "Could not determine the compiler version for {}; specify it with `--compiler-version`",
-                path.display()
-            )
-        })?
-        .sources
-        .into_values()
-        .flatten()
-        .filter(|(_, sources, (name, _))| {
-            sources.contains_key(path) && profile.is_none_or(|profile| profile == *name)
-        })
-        .map(|(version, ..)| version)
-        .collect::<BTreeSet<_>>();
-    match (solar_build(project, path, versions.iter())?, versions.len()) {
-        (Some(version), _) => Ok(version.clone()),
-        (None, 1) => Ok(versions.into_iter().next().unwrap()),
-        _ => eyre::bail!(
+    let error = || {
+        format!(
             "Could not determine the compiler version for {}; specify it with `--compiler-version`",
             path.display()
-        ),
+        )
+    };
+    let resolve = |sources: Sources| -> Result<Version> {
+        let versions = Graph::<MultiCompilerParser>::resolve_sources(&project.paths, sources)
+            .and_then(|graph| graph.into_sources_by_version(project))
+            .wrap_err_with(error)?
+            .sources
+            .into_values()
+            .flatten()
+            .filter(|(_, sources, (name, _))| {
+                sources.contains_key(path) && profile.is_none_or(|profile| profile == *name)
+            })
+            .map(|(version, ..)| version)
+            .collect::<BTreeSet<_>>();
+        match (solar_build(project, path, versions.iter())?, versions.len()) {
+            (Some(version), _) => Ok(version.clone()),
+            (None, 1) => Ok(versions.into_iter().next().unwrap()),
+            _ => eyre::bail!(error()),
+        }
+    };
+    let mut sources = project.paths.read_input_files().wrap_err_with(error)?;
+    if let Some(filter) = &project.sparse_output {
+        sources.retain(|file, _| filter.is_match(file));
     }
+    let project_version = resolve(sources)?;
+    let target_version =
+        resolve(Source::read_all_files(vec![path.to_path_buf()]).wrap_err_with(error)?)?;
+    if project_version != target_version {
+        eyre::bail!(
+            "{} builds with {target_version} alone and with {project_version} in the whole project; specify the deployed one with `--compiler-version`",
+            path.display()
+        );
+    }
+    Ok(project_version)
 }
 
 /// Returns the version Solar builds among the versions that build `path` in a project configured

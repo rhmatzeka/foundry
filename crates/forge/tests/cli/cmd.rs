@@ -2177,6 +2177,36 @@ fn solar_verify_resolves_build_compiler(prj: _, cmd: _) {
 Error: [..]/src/Shared.sol is built with several Solar versions ([..]); specify one with `--compiler-version`
 
 "#]]);
+
+    // Without a cache, `Target` built alone, as by `forge create`, resolves another version than
+    // in the whole project, where `A.sol` pins 0.8.19.
+    fs::remove_file(prj.root().join("src/B.sol")).unwrap();
+    prj.update_config(|config| config.cache = false);
+    prj.add_source("Target.sol", "pragma solidity ^0.8.0; contract Target {}");
+    cmd.forge_fuse().args(&target[..4]).assert_failure().stderr_eq(str![[r#"
+Error: [..]/src/Target.sol builds with [..] alone and with [..] in the whole project; specify the deployed one with `--compiler-version`
+
+"#]]);
+}
+
+// Verification of a solc project still reads the cache file under `deny = "warnings"`, since
+// without it the version can't be resolved.
+#[forgetest]
+fn verify_reads_solc_cache_with_deny_warnings(prj: _, cmd: _) {
+    prj.add_source("Old.sol", "pragma solidity =0.7.6; contract Old {}");
+    cmd.arg("build").assert_success();
+    prj.update_config(|config| config.deny = DenyLevel::Warnings);
+    let output = cmd
+        .forge_fuse()
+        .args([
+            "verify-contract",
+            "0x0000000000000000000000000000000000000001",
+            "src/Old.sol:Old",
+            "--show-standard-json-input",
+        ])
+        .assert_success();
+    let input: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(input["settings"]["evmVersion"], "istanbul");
 }
 
 // A `solar:<version>` pin builds with the release installed in `~/.foundry/solar`, and
